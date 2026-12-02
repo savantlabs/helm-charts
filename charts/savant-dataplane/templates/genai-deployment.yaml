@@ -36,7 +36,7 @@ spec:
       securityContext:
         fsGroup: 1001
         fsGroupChangePolicy: OnRootMismatch
-      serviceAccountName: savant-agent
+      serviceAccountName: savant-genai
       {{- with .Values.genai.nodeSelector }}
       nodeSelector:
         {{- toYaml . | nindent 8 }}

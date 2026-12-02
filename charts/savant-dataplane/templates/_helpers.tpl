@@ -34,3 +34,14 @@ Args (dict): ctx, kind, name, replicas, force
 replicas: {{ .replicas }}
 {{- end -}}
 {{- end -}}
+
+{{/*
+IRSA annotation block for a ServiceAccount whose pods need the customer IAM
+role. Renders nothing unless cloudProvider is aws and a role ARN is set.
+*/}}
+{{- define "savant-dataplane.irsaAnnotations" -}}
+{{- if and (eq .Values.savantConfig.cloudProvider "aws") .Values.savantConfig.aws.roleArn -}}
+annotations:
+  eks.amazonaws.com/role-arn: {{ .Values.savantConfig.aws.roleArn | quote }}
+{{- end -}}
+{{- end -}}

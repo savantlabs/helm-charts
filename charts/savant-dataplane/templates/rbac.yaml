@@ -1,3 +1,6 @@
+# The agent inspects and repairs workloads in its own namespace, and so do the
+# maintenance Jobs it launches (ServiceAccount `operations`). Both hold the
+# built-in `admin` ClusterRole, bound to this namespace only.
 apiVersion: rbac.authorization.k8s.io/v1
 kind: RoleBinding
 metadata:
@@ -14,9 +17,26 @@ roleRef:
   kind: ClusterRole
   name: admin
 ---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: operations-admin
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "savant-dataplane.labels" . | nindent 4 }}
+subjects:
+  - kind: ServiceAccount
+    name: operations
+    namespace: {{ .Release.Namespace }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: admin
+---
 # Spark Operator CRDs are not covered by the built-in `admin` ClusterRole
-# (custom resources must be granted explicitly), so the agent needs its own
-# Role to submit and manage SparkApplication CRs for one-off job runs.
+# (custom resources must be granted explicitly), so submitting and managing
+# SparkApplication CRs needs its own Role. The analytic-engine submits them;
+# the agent manages them for one-off job runs.
 apiVersion: rbac.authorization.k8s.io/v1
 kind: Role
 metadata:
@@ -43,7 +63,96 @@ subjects:
   - kind: ServiceAccount
     name: savant-agent
     namespace: {{ .Release.Namespace }}
+  {{- if .Values.analyticEngine.enabled }}
+  - kind: ServiceAccount
+    name: savant-runtime
+    namespace: {{ .Release.Namespace }}
+  {{- end }}
 roleRef:
   apiGroup: rbac.authorization.k8s.io
   kind: Role
   name: spark-operator-role
+{{- if .Values.analyticEngine.enabled }}
+---
+# What a Spark driver needs to run on Kubernetes: it creates and removes its
+# executor pods and the Services, ConfigMaps and volume claims that go with
+# them. The analytic-engine also reads driver pod status and logs to report why
+# a job failed.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: savant-runtime
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "savant-dataplane.labels" . | nindent 4 }}
+    app.kubernetes.io/component: analytic-engine
+rules:
+  - apiGroups: [""]
+    resources: ["pods", "configmaps", "persistentvolumeclaims", "services"]
+    verbs: ["get", "list", "watch", "create", "update", "patch", "delete", "deletecollection"]
+  - apiGroups: [""]
+    resources: ["pods/log"]
+    verbs: ["get"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: savant-runtime
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "savant-dataplane.labels" . | nindent 4 }}
+    app.kubernetes.io/component: analytic-engine
+subjects:
+  - kind: ServiceAccount
+    name: savant-runtime
+    namespace: {{ .Release.Namespace }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: savant-runtime
+{{- end }}
+{{- if .Values.genai.enabled }}
+---
+# genai creates one sandbox pod and one workspace claim per conversation,
+# reaches the sandbox through the API server, copies files in and out with
+# exec, and removes both when the conversation ends. It also reads its own
+# workload to check that it runs a single replica.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: savant-genai
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "savant-dataplane.labels" . | nindent 4 }}
+    app.kubernetes.io/component: genai
+rules:
+  - apiGroups: [""]
+    resources: ["pods"]
+    verbs: ["get", "list", "watch", "create", "delete", "patch"]
+  - apiGroups: [""]
+    resources: ["persistentvolumeclaims"]
+    verbs: ["get", "list", "create", "delete", "patch"]
+  - apiGroups: [""]
+    resources: ["pods/proxy", "pods/exec"]
+    verbs: ["get", "create"]
+  - apiGroups: ["apps"]
+    resources: ["deployments", "replicasets", "statefulsets"]
+    verbs: ["get"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: savant-genai
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "savant-dataplane.labels" . | nindent 4 }}
+    app.kubernetes.io/component: genai
+subjects:
+  - kind: ServiceAccount
+    name: savant-genai
+    namespace: {{ .Release.Namespace }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: savant-genai
+{{- end }}

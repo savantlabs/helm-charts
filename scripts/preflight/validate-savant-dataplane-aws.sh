@@ -537,7 +537,10 @@ else
   if [[ -n "$OIDC_ISSUER" ]]; then
     oidc_host_path=${OIDC_ISSUER#https://}
     expected_fed="arn:aws:iam::${ACCOUNT_ID}:oidc-provider/${oidc_host_path}"
-    expected_sub="system:serviceaccount:${NAMESPACE}:savant-agent"
+    # The chart runs each workload under its own ServiceAccount; these are
+    # the ones that assume this role.
+    sub_prefix="system:serviceaccount:${NAMESPACE}:"
+    irsa_service_accounts=(savant-agent savant-runtime savant-genai savant-spark)
 
     fed=$(echo "$ROLE_JSON" | jq -r '.AssumeRolePolicyDocument.Statement[]?.Principal.Federated // empty' | head -n1)
     if [[ "$fed" == "$expected_fed" ]]; then
@@ -546,13 +549,34 @@ else
       fail "trust policy Federated = '$fed'" "expected $expected_fed"
     fi
 
-    sub=$(echo "$ROLE_JSON" | jq -r '
+    # Subjects may be exact (StringEquals) or patterns (StringLike), each a
+    # string or a list. Every ServiceAccount above must be admitted by one.
+    sub_exact=$(echo "$ROLE_JSON" | jq -r '
       .AssumeRolePolicyDocument.Statement[]?.Condition.StringEquals // empty
-      | to_entries[]? | select(.key | endswith(":sub")) | .value' | head -n1)
-    if [[ "$sub" == "$expected_sub" ]]; then
-      pass "trust policy sub = $expected_sub"
+      | to_entries[]? | select(.key | endswith(":sub")) | .value
+      | if type == "array" then .[] else . end')
+    sub_like=$(echo "$ROLE_JSON" | jq -r '
+      .AssumeRolePolicyDocument.Statement[]?.Condition.StringLike // empty
+      | to_entries[]? | select(.key | endswith(":sub")) | .value
+      | if type == "array" then .[] else . end')
+    missing_subs=()
+    for sa in "${irsa_service_accounts[@]}"; do
+      want="${sub_prefix}${sa}"
+      admitted=0
+      while IFS= read -r s; do
+        [[ -n "$s" && "$want" == "$s" ]] && admitted=1
+      done <<< "$sub_exact"
+      while IFS= read -r p; do
+        # shellcheck disable=SC2053  # unquoted on purpose: $p is an IAM wildcard pattern
+        [[ -n "$p" && "$want" == $p ]] && admitted=1
+      done <<< "$sub_like"
+      [[ $admitted -eq 1 ]] || missing_subs+=("$sa")
+    done
+    if [[ ${#missing_subs[@]} -eq 0 ]]; then
+      pass "trust policy admits ${sub_prefix}savant-*"
     else
-      fail "trust policy sub = '$sub'" "expected $expected_sub (namespace mismatch is the #1 WebIdentityErr cause)"
+      fail "trust policy does not admit: ${missing_subs[*]}" \
+           "set the sub condition to StringLike ${sub_prefix}savant-* (namespace mismatch is the #1 WebIdentityErr cause)"
     fi
 
     aud=$(echo "$ROLE_JSON" | jq -r '

@@ -16,9 +16,7 @@ Helm chart that installs the Savant dataplane into a customer-managed Kubernetes
 | `savant-config` | ConfigMap | Non-sensitive agent config (agent ID, bucket, region, stack) |
 | `savant-secrets` | Secret | Optional, holds the customer-generated STS External ID |
 | `gcp-credential-config` | ConfigMap | Savant control-plane WIF credential-config (non-sensitive) |
-| `savant-agent` | ServiceAccount + RoleBinding | Namespace-admin identity used by the agent and its workloads |
-| `sandbox` | ServiceAccount | Identity for GenAI sandbox pods: no token, no RBAC, no cloud credentials (when `genai.enabled`) |
-| `tei`, `warm-pool` | ServiceAccount | Identities for the embeddings server and the agent's warm-pool placeholder pods: no token, no RBAC, no cloud credentials |
+| ServiceAccounts, Roles, RoleBindings | | One identity per workload — see [Service accounts](#service-accounts) |
 | `warmup-pods` | PriorityClass | Low (negative) priority for warm-pool pre-warming pods, so they yield to real workloads under resource pressure |
 
 ## Prerequisites
@@ -32,8 +30,8 @@ You will need:
   - `spark` — Spark compute workers. 16 vCPU / 64 GiB family, typically Spot.
 - **Cluster autoscaler** (or Karpenter) installed. Savant workloads are sized to drive node-level scale-out.
 - **EBS CSI driver** installed so PVCs (ZK, TEI cache) can bind.
-- **An IAM role (`savant-agent`)** whose trust policy lists the subject
-  `system:serviceaccount:<release-namespace>:savant-agent`. This is what IRSA binds to the chart's ServiceAccount.
+- **An IAM role (`savant-agent`)** whose trust policy admits the subjects
+  `system:serviceaccount:<release-namespace>:savant-*`. This is what IRSA binds to the chart's ServiceAccounts — see [Service accounts](#service-accounts) for the trust policy.
 - **A WIF credential-config JSON** delivered by Savant. This authenticates customer pods to Savant's control-plane services without storing any long-lived secret in the cluster.
 
 Your Savant account team provides the full deployment guide covering IAM policies, VPC requirements, and the onboarding values file for your agent.
@@ -136,7 +134,40 @@ The pod takes roughly three minutes to become ready on a cold start; its `startu
 
 Neither is managed by this chart, so `helm upgrade` leaves them untouched. Both can *add* variables; they cannot override the ones the chart sets, since a container's own `env` wins on key conflicts.
 
-GenAI runs analysis code in short-lived sandbox pods it creates in the release namespace. They run as the chart's `sandbox` ServiceAccount, which mounts no token, has no RBAC and carries no IAM role, so code in a sandbox cannot reach the Kubernetes API or your cloud credentials.
+GenAI runs analysis code in short-lived sandbox pods it creates in the release namespace. GenAI itself runs as `savant-genai`, which may manage those pods and nothing else. The sandboxes run as the chart's `sandbox` ServiceAccount, which mounts no token, has no RBAC and carries no IAM role, so code in a sandbox cannot reach the Kubernetes API or your cloud credentials.
+
+### Service accounts
+
+Each workload runs under its own ServiceAccount, with only the access it uses:
+
+| ServiceAccount | Used by | Kubernetes access (release namespace only) | IAM role | Savant control plane |
+|---|---|---|---|---|
+| `savant-agent` | agent | Built-in `admin` role, plus SparkApplications | yes | yes |
+| `savant-runtime` | analytic-engine, its job pods, SparkApplication driver and executor pods | SparkApplications; pods, ConfigMaps, Services and volume claims for Spark executors; pod logs | yes | yes |
+| `savant-genai` | genai (when `genai.enabled`) | Sandbox pods and their volume claims, including proxy and exec into them; read its own workload | yes | yes |
+| `savant-spark` | Spark master and workers | None, no token mounted | yes | no |
+| `operations` | Maintenance Jobs launched by the agent | Built-in `admin` role | no | no |
+| `sandbox` | GenAI sandbox pods | None, no token mounted | no | no |
+| `tei` | Embeddings server | None, no token mounted | no | no |
+| `warm-pool` | Warm-pool placeholder pods | None, no token mounted | no | no |
+
+Nothing in the chart is granted access outside the release namespace, apart from what the Spark Operator subchart needs to read nodes and its own CRDs.
+
+The ServiceAccounts named `savant-*` are the ones annotated with `savantConfig.aws.roleArn`. The role's trust policy admits them with one pattern, so the policy does not change when a later chart version adds or splits a workload:
+
+```json
+{
+  "Effect": "Allow",
+  "Principal": { "Federated": "arn:aws:iam::<ACCOUNT_ID>:oidc-provider/<OIDC_ISSUER_HOST>" },
+  "Action": "sts:AssumeRoleWithWebIdentity",
+  "Condition": {
+    "StringLike":   { "<OIDC_ISSUER_HOST>:sub": "system:serviceaccount:<release-namespace>:savant-*" },
+    "StringEquals": { "<OIDC_ISSUER_HOST>:aud": "sts.amazonaws.com" }
+  }
+}
+```
+
+A trust policy that lists the four `savant-*` subjects one by one under `StringEquals` works as well.
 
 ### Agent scratch storage
 
@@ -188,6 +219,16 @@ helm upgrade savant-dataplane savant/savant-dataplane \
   -f my-values.yaml
 ```
 
+#### Upgrading to 1.1.0
+
+Before 1.1.0 every workload ran as `savant-agent`. From 1.1.0 the analytic-engine, GenAI and Spark run under their own ServiceAccounts (see [Service accounts](#service-accounts)), and three of them assume your IAM role. Do these before upgrading:
+
+1. Update the IAM role's trust policy to admit `system:serviceaccount:<release-namespace>:savant-*`, as shown under [Service accounts](#service-accounts). The change is additive: the running `savant-agent` pods keep working.
+2. Ask your Savant account team to confirm the new identities are enabled for your agent on the Savant control plane.
+3. Re-run `scripts/preflight/validate-savant-dataplane-aws.sh`; it fails if the trust policy does not admit the new subjects.
+
+The upgrade restarts the agent, analytic-engine, GenAI and the Spark masters and workers. No values change is needed.
+
 The `savantConfig` values contract may evolve between `0.x.y` minor versions. Review the chart's release notes before upgrading across a minor bump.
 
 Rollback a failed upgrade:
@@ -210,8 +251,8 @@ kubectl delete pvc --namespace savant -l app.kubernetes.io/instance=savant-datap
 
 ## Troubleshooting
 
-**`WebIdentityErr: AccessDenied` in agent or analytic-engine logs.**
-The IAM role's trust policy does not list the ServiceAccount subject this install uses. Verify the subject is `system:serviceaccount:<your-namespace>:savant-agent`, and that the OIDC provider ARN in the trust policy matches your cluster's OIDC issuer URL.
+**`WebIdentityErr: AccessDenied` in agent, analytic-engine, GenAI or Spark logs.**
+The IAM role's trust policy does not admit the ServiceAccount subject the pod runs as. Verify the subject condition is `system:serviceaccount:<your-namespace>:savant-*` under `StringLike` (see [Service accounts](#service-accounts)), and that the OIDC provider ARN in the trust policy matches your cluster's OIDC issuer URL.
 
 **ZooKeeper quorum never forms (pods restart in a loop).**
 The three ZK pods are anti-affinity-spread across nodes. If your cluster has only one availability zone or if the service node group is too small, the scheduler cannot place all three. Scale the service node group up, or reduce `zookeeper.replicaCount` to `1` for a non-HA install.

@@ -21,7 +21,7 @@ BUCKET=my-savant-dataplane
 
 # Kubernetes namespace you will `helm install` the dataplane into.
 # Must match the `sub` claim in the IAM role's trust policy:
-#   system:serviceaccount:<NAMESPACE>:savant-agent
+#   system:serviceaccount:<NAMESPACE>:savant-*
 NAMESPACE=savant
 
 # External ID condition value you generated for the Savant support role

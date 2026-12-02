@@ -44,7 +44,7 @@ spec:
       securityContext:
         fsGroup: 1001
         fsGroupChangePolicy: OnRootMismatch
-      serviceAccountName: savant-agent
+      serviceAccountName: savant-runtime
       {{- with .Values.analyticEngine.nodeSelector }}
       nodeSelector:
         {{- toYaml . | nindent 8 }}
@@ -144,6 +144,12 @@ spec:
             # gcp-credential-config ConfigMap + a projected SA token.
             - name: RUNTIME_SPARKAPP_WIFAUDIENCE
               value: {{ include "savant-dataplane.wifAudience" . | quote }}
+            # Identity for the driver and executor pods of the SparkApplications
+            # the runtime submits (runtime.sparkApp.{driver,executor}.serviceAccount).
+            - name: RUNTIME_SPARKAPP_DRIVER_SERVICEACCOUNT
+              value: "savant-runtime"
+            - name: RUNTIME_SPARKAPP_EXECUTOR_SERVICEACCOUNT
+              value: "savant-runtime"
             - name: RUNTIME_VPC_CLOUDPROVIDER
               value: {{ .Values.savantConfig.cloudProvider | quote }}
             # Spring relaxed-binding: maps to `agent.cloudProvider`, which
