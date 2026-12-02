@@ -104,11 +104,6 @@ spec:
             - name: agent-tmp
               mountPath: /opt/app/.tmp
           env:
-            # ServiceAccount for the maintenance Jobs the agent launches
-            # (agent.operation.service-account). Agent versions that do not
-            # read it keep running those Jobs under the agent's own account.
-            - name: AGENT_OPERATION_SERVICEACCOUNT
-              value: "operations"
             - name: OTEL_K8S_NAMESPACE
               valueFrom:
                 fieldRef:
