@@ -20,6 +20,8 @@ spec:
       labels:
         {{- include "savant-dataplane.labels" . | nindent 8 }}
         app.kubernetes.io/component: genai
+        # Admits this pod to the sandbox pods it creates (templates/networkpolicy.yaml).
+        sandbox.savant.io/manager: "true"
       annotations:
         # Single-replica; conversation state is held in-process, so losing the pod
         # drops live conversations. Pin it so voluntary disruption (autoscaler

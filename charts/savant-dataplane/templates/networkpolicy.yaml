@@ -1,0 +1,148 @@
+{{- if .Values.networkPolicy.enabled }}
+# Pod-to-pod traffic inside the release namespace. The policies restrict
+# ingress for every pod and egress for sandbox pods only; every other pod keeps
+# unrestricted egress, which connectors and the Savant control plane need.
+#
+# The pods fall into two groups:
+#   - Savant workloads: everything the chart, its subcharts and the Savant
+#     services start in this namespace, apart from the pods listed below. They
+#     accept traffic from each other and from nothing else.
+#   - Restricted pods: sandbox, tei, warm-pool placeholders and the egress
+#     proxy. Each accepts only the callers named in its own policy, and none
+#     of them can open a connection to a Savant workload.
+#
+# NetworkPolicy takes effect only if the cluster's network plugin enforces it.
+
+# Baseline: a pod accepts nothing unless a policy below allows it.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: savant-default-deny-ingress
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "savant-dataplane.labels" . | nindent 4 }}
+spec:
+  podSelector: {}
+  policyTypes:
+    - Ingress
+---
+# Savant workloads accept traffic from other Savant workloads in this
+# namespace. This covers the pods the services create at run time (Spark
+# drivers and executors, job pods), which carry no fixed chart label.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: savant-workloads
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "savant-dataplane.labels" . | nindent 4 }}
+spec:
+  podSelector:
+    {{- include "savant-dataplane.workloadSelector" . | nindent 4 }}
+  policyTypes:
+    - Ingress
+  ingress:
+    - from:
+        - podSelector:
+            {{- include "savant-dataplane.workloadSelector" . | nindent 12 }}
+{{- if .Values.tei.enabled }}
+---
+# tei serves embeddings to the Savant workloads and metrics to the forwarder.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: tei
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "savant-dataplane.labels" . | nindent 4 }}
+    app.kubernetes.io/component: tei
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: {{ .Chart.Name }}
+      app.kubernetes.io/instance: {{ .Release.Name }}
+      app.kubernetes.io/component: tei
+  policyTypes:
+    - Ingress
+  ingress:
+    - from:
+        - podSelector:
+            {{- include "savant-dataplane.workloadSelector" . | nindent 12 }}
+      ports:
+        - protocol: TCP
+          port: 80
+{{- end }}
+{{- if .Values.genai.enabled }}
+---
+# Sandbox pods run untrusted, model-written code and carry the label
+# `savant.io/component: sandbox`. Only the pods that manage sandboxes, labeled
+# `sandbox.savant.io/manager: "true"`, may connect to one, and a sandbox may
+# reach only cluster DNS and the egress proxy.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: sandbox
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "savant-dataplane.labels" . | nindent 4 }}
+    app.kubernetes.io/component: sandbox
+spec:
+  podSelector:
+    matchLabels:
+      savant.io/component: sandbox
+  policyTypes:
+    - Ingress
+    - Egress
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels:
+              sandbox.savant.io/manager: "true"
+      ports:
+        - protocol: TCP
+          port: 8080
+  egress:
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: kube-system
+      ports:
+        - protocol: UDP
+          port: 53
+        - protocol: TCP
+          port: 53
+    - to:
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/component: egress-proxy
+      ports:
+        - protocol: TCP
+          port: 3128
+---
+# Reserved for an HTTP egress proxy. The chart does not deploy one. A pod
+# labeled `app.kubernetes.io/component: egress-proxy` in this namespace accepts
+# sandbox traffic on 3128, so a proxy can be added later without a policy change.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: egress-proxy
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "savant-dataplane.labels" . | nindent 4 }}
+    app.kubernetes.io/component: egress-proxy
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/component: egress-proxy
+  policyTypes:
+    - Ingress
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels:
+              savant.io/component: sandbox
+      ports:
+        - protocol: TCP
+          port: 3128
+{{- end }}
+{{- end }}

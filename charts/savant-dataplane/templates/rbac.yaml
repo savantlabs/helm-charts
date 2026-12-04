@@ -114,8 +114,8 @@ roleRef:
 {{- if .Values.genai.enabled }}
 ---
 # genai creates one sandbox pod and one workspace claim per conversation,
-# reaches the sandbox through the API server, copies files in and out with
-# exec, and removes both when the conversation ends. It also reads its own
+# connects to the sandbox directly, copies files in and out with exec, and
+# removes both when the conversation ends. It also reads its own
 # workload to check that it runs a single replica.
 apiVersion: rbac.authorization.k8s.io/v1
 kind: Role
@@ -133,7 +133,7 @@ rules:
     resources: ["persistentvolumeclaims"]
     verbs: ["get", "list", "create", "delete", "patch"]
   - apiGroups: [""]
-    resources: ["pods/proxy", "pods/exec"]
+    resources: ["pods/exec"]
     verbs: ["get", "create"]
   - apiGroups: ["apps"]
     resources: ["deployments", "replicasets", "statefulsets"]
