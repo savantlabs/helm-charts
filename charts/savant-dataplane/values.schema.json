@@ -105,6 +105,12 @@
         }
       ]
     },
+    "networkPolicy": {
+      "type": "object",
+      "properties": {
+        "enabled": { "type": "boolean" }
+      }
+    },
     "agent":           { "$ref": "#/$defs/component" },
     "analyticEngine":  { "$ref": "#/$defs/component" },
     "genai":           { "$ref": "#/$defs/component" },

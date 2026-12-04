@@ -6,7 +6,7 @@
 # Run this AFTER `helm install` to confirm the dataplane is healthy end to
 # end: structural readiness of every workload, plus a live probe per service
 # (HTTP /health, ZooKeeper ruok, Spark master web UI), plus IRSA / WIF
-# wiring sanity checks.
+# wiring sanity checks and a check that the NetworkPolicies are installed.
 #
 # This script only calls kubectl get/describe/exec and decodes data the
 # cluster already exposes. It does not create, modify, or delete anything.
@@ -1002,6 +1002,58 @@ else
         fi
       fi
     fi
+  fi
+fi
+
+# ============================================================================
+# 6. Network policies
+# ============================================================================
+section "6. Network policies"
+
+if [[ "$(values_get '.networkPolicy.enabled' 'true')" != "true" ]]; then
+  skip "network policies" "networkPolicy.enabled=false in values"
+else
+  netpols=$(k get networkpolicy -o json | jq -r '.items[].metadata.name')
+  expected_netpols="savant-default-deny-ingress savant-workloads"
+  if [[ "$(values_get '.tei.enabled' 'true')" == "true" ]]; then
+    expected_netpols="$expected_netpols tei"
+  fi
+  if [[ "$(values_get '.genai.enabled' 'true')" == "true" ]]; then
+    expected_netpols="$expected_netpols sandbox egress-proxy"
+  fi
+  missing_netpols=""
+  for np in $expected_netpols; do
+    grep -qx "$np" <<<"$netpols" || missing_netpols="$missing_netpols $np"
+  done
+  if [[ -z "$missing_netpols" ]]; then
+    pass "NetworkPolicies present ($(wc -w <<<"$expected_netpols" | tr -d ' '))"
+  else
+    fail "NetworkPolicies missing:$missing_netpols" \
+      "chart 1.2.0 or later installs them"
+  fi
+
+  # The subchart policies admit any client, and policies add up.
+  open_netpols=""
+  for np in spark-master spark-worker zookeeper; do
+    grep -qx "$np" <<<"$netpols" && open_netpols="$open_netpols $np"
+  done
+  if [[ -n "$open_netpols" ]]; then
+    warn "subchart NetworkPolicies still installed:$open_netpols" \
+      "they admit any client; set <subchart>.networkPolicy.enabled=false"
+  fi
+
+  # Enforcement can only be read on EKS with the VPC CNI. Elsewhere, use the
+  # connection check in the chart README.
+  cni_agent_args=$(kubectl -n kube-system get daemonset aws-node -o json 2>/dev/null \
+    | jq -r '.spec.template.spec.containers[]? | select(.name=="aws-eks-nodeagent") | .args[]?' 2>/dev/null)
+  if grep -q -- '--enable-network-policy=true' <<<"$cni_agent_args"; then
+    pass "VPC CNI enforces NetworkPolicy"
+  elif grep -q -- '--enable-network-policy=false' <<<"$cni_agent_args"; then
+    warn "VPC CNI does not enforce NetworkPolicy" \
+      "the policies have no effect; set enableNetworkPolicy in the VPC CNI add-on"
+  else
+    skip "NetworkPolicy enforcement" \
+      "cannot be read from this cluster; run the check in the chart README"
   fi
 fi
 
