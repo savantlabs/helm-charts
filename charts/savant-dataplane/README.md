@@ -274,9 +274,9 @@ Before 1.1.0 every workload ran as `savant-agent`. From 1.1.0 the analytic-engin
 
 The upgrade restarts the agent, analytic-engine, GenAI and the Spark masters and workers. No values change is needed.
 
-#### Upgrading to 1.2.0
+#### Upgrading to 1.1.1
 
-1.2.0 adds [network policies](#network-policies) and removes the NetworkPolicies the Spark and ZooKeeper subcharts used to install, which admitted any client.
+1.1.1 adds [network policies](#network-policies) and removes the NetworkPolicies the Spark and ZooKeeper subcharts used to install, which admitted any client.
 
 - If your cluster enforces NetworkPolicy, pods in other namespaces lose access to the release namespace. Add a policy of your own for anything that needs it, such as a Prometheus that scrapes the workloads.
 - If it does not, nothing changes until you turn enforcement on. Upgrade the chart first, then turn enforcement on.

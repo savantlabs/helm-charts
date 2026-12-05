@@ -1029,7 +1029,7 @@ else
     pass "NetworkPolicies present ($(wc -w <<<"$expected_netpols" | tr -d ' '))"
   else
     fail "NetworkPolicies missing:$missing_netpols" \
-      "chart 1.2.0 or later installs them"
+      "chart 1.1.1 or later installs them"
   fi
 
   # The subchart policies admit any client, and policies add up.
