@@ -76,8 +76,9 @@ spec:
 ---
 # Sandbox pods run untrusted, model-written code and carry the label
 # `savant.io/component: sandbox`. Only the pods that manage sandboxes, labeled
-# `sandbox.savant.io/manager: "true"`, may connect to one, and a sandbox may
-# reach only cluster DNS and the egress proxy.
+# `sandbox.savant.io/manager: "true"`, may connect to one. A sandbox may reach
+# only the egress proxy, and not cluster DNS: with no proxy installed it has no
+# network egress at all.
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:
@@ -102,15 +103,6 @@ spec:
         - protocol: TCP
           port: 8080
   egress:
-    - to:
-        - namespaceSelector:
-            matchLabels:
-              kubernetes.io/metadata.name: kube-system
-      ports:
-        - protocol: UDP
-          port: 53
-        - protocol: TCP
-          port: 53
     - to:
         - podSelector:
             matchLabels:

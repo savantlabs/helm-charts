@@ -178,12 +178,12 @@ With `networkPolicy.enabled` (the default), the chart installs NetworkPolicies t
 |---|---|---|
 | Savant workloads: agent, analytic-engine, GenAI, Spark, ZooKeeper, the Spark Operator, the metrics forwarder, and the Spark and job pods they start | Each other | Anything |
 | `tei` | Savant workloads, on port 80 | Anything |
-| GenAI sandbox pods | Pods labeled `sandbox.savant.io/manager: "true"`, on port 8080. The chart sets the label on GenAI | Cluster DNS, and the egress proxy on port 3128 |
+| GenAI sandbox pods | Pods labeled `sandbox.savant.io/manager: "true"`, on port 8080. The chart sets the label on GenAI | Only the egress proxy on port 3128. No proxy is installed, so nothing |
 | Warm-pool placeholder pods | Nothing | Anything |
 
-Pods in other namespaces cannot connect to any pod in the release namespace. Egress is restricted for sandbox pods only, because they run model-written code: a sandbox cannot reach the internet, your network, the node metadata endpoint or any other pod. The other workloads keep unrestricted egress, which connectors and the Savant control plane need.
+Pods in other namespaces cannot connect to any pod in the release namespace. Egress is restricted for sandbox pods only, because they run model-written code: a sandbox cannot reach the internet, your network, the node metadata endpoint, cluster DNS or any other pod. The other workloads keep unrestricted egress, which connectors and the Savant control plane need.
 
-**Your cluster must enforce NetworkPolicy.** The policies are plain `networking.k8s.io/v1` objects, and a network plugin that does not enforce them ignores them without an error. On Amazon EKS with the VPC CNI, enforcement is off by default: set `enableNetworkPolicy: "true"` in the VPC CNI add-on configuration. Calico and Cilium enforce policies as installed. To check, start a pod labeled as a sandbox and try the Spark master; the connection must time out:
+**Your cluster must enforce NetworkPolicy.** The policies are plain `networking.k8s.io/v1` objects, and a network plugin that does not enforce them ignores them without an error. On Amazon EKS with the VPC CNI, enforcement is off by default: set `enableNetworkPolicy: "true"` in the VPC CNI add-on configuration. Calico and Cilium enforce policies as installed. To check, start a pod labeled as a sandbox and try the Spark master; the connection must fail:
 
 ```bash
 kubectl run netpol-check --namespace savant --rm -i --restart=Never \
@@ -192,7 +192,7 @@ kubectl run netpol-check --namespace savant --rm -i --restart=Never \
   --command -- bash -c 'timeout 5 bash -c "</dev/tcp/spark-master-svc/7077" && echo "OPEN: policies are not enforced" || echo "blocked"'
 ```
 
-**Egress proxy.** No proxy is installed. The label `app.kubernetes.io/component: egress-proxy` and port 3128 are reserved: a pod in the release namespace that carries the label accepts sandbox traffic on that port, so an HTTP proxy with a hostname allowlist can be added later without changing the policies.
+**Egress proxy.** No proxy is installed. The label `app.kubernetes.io/component: egress-proxy` and port 3128 are reserved: a pod in the release namespace that carries the label accepts sandbox traffic on that port, so an HTTP proxy with a hostname allowlist can be added later without changing the policies. Sandboxes cannot use cluster DNS, so they must be given the proxy by IP address; the proxy resolves hostnames for them.
 
 **Your own tooling.** NetworkPolicies add up, so you can admit other clients with policies of your own. For example, to let a Prometheus in the `monitoring` namespace scrape the workloads:
 

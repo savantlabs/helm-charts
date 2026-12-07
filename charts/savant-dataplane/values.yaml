@@ -501,8 +501,8 @@ alloy:
       memory: 512Mi
 
 # NetworkPolicies for the release namespace: pods accept traffic only from the
-# Savant workloads that call them, and GenAI sandbox pods can reach only cluster
-# DNS. They take effect only if the cluster's network plugin enforces
+# Savant workloads that call them, and GenAI sandbox pods have no network
+# egress. They take effect only if the cluster's network plugin enforces
 # NetworkPolicy. See "Network policies" in the README.
 networkPolicy:
   enabled: true
