@@ -283,7 +283,7 @@ The upgrade restarts the agent, analytic-engine, GenAI and the Spark masters and
 - GenAI no longer holds `pods/proxy` on sandbox pods.
 - The agent no longer holds the built-in `admin` role. It reads through the built-in `view` role and may create and delete pods and Jobs, and restart and scale workloads. It cannot read Secrets, open exec sessions, or change Roles, RoleBindings or NetworkPolicies. Maintenance Jobs keep the `admin` role under the `operations` ServiceAccount.
 
-No values change is needed. The upgrade restarts GenAI, which gains a pod label.
+No values change is needed. The upgrade restarts the agent, analytic-engine, GenAI and the embeddings server.
 
 The `savantConfig` values contract may evolve between `0.x.y` minor versions. Review the chart's release notes before upgrading across a minor bump.
 
