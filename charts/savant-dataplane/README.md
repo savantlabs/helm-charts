@@ -17,6 +17,7 @@ Helm chart that installs the Savant dataplane into a customer-managed Kubernetes
 | `savant-secrets` | Secret | Optional, holds the customer-generated STS External ID |
 | `gcp-credential-config` | ConfigMap | Savant control-plane WIF credential-config (non-sensitive) |
 | ServiceAccounts, Roles, RoleBindings | | One identity per workload — see [Service accounts](#service-accounts) |
+| NetworkPolicies | | Limit which pods can connect to each other — see [Network policies](#network-policies) |
 | `warmup-pods` | PriorityClass | Low (negative) priority for warm-pool pre-warming pods, so they yield to real workloads under resource pressure |
 
 ## Prerequisites
@@ -144,7 +145,7 @@ Each workload runs under its own ServiceAccount, with only the access it uses:
 |---|---|---|---|---|
 | `savant-agent` | agent | Built-in `admin` role, plus SparkApplications | yes | yes |
 | `savant-runtime` | analytic-engine, its job pods, SparkApplication driver and executor pods | SparkApplications; pods, ConfigMaps, Services and volume claims for Spark executors; pod logs | yes | yes |
-| `savant-genai` | genai (when `genai.enabled`) | Sandbox pods and their volume claims, including proxy and exec into them; read its own workload | yes | yes |
+| `savant-genai` | genai (when `genai.enabled`) | Sandbox pods and their volume claims, including exec into them; read its own workload | yes | yes |
 | `savant-spark` | Spark master and workers | None, no token mounted | yes | no |
 | `operations` | Maintenance Jobs launched by the agent | Built-in `admin` role | no | no |
 | `sandbox` | GenAI sandbox pods | None, no token mounted | no | no |
@@ -168,6 +169,50 @@ The ServiceAccounts named `savant-*` are the ones annotated with `savantConfig.a
 ```
 
 A trust policy that lists the four `savant-*` subjects one by one under `StringEquals` works as well.
+
+### Network policies
+
+With `networkPolicy.enabled` (the default), the chart installs NetworkPolicies that limit traffic between pods in the release namespace.
+
+| Pods | Accept connections from | May connect to |
+|---|---|---|
+| Savant workloads: agent, analytic-engine, GenAI, Spark, ZooKeeper, the Spark Operator, the metrics forwarder, and the Spark and job pods they start | Each other | Anything |
+| `tei` | Savant workloads, on port 80 | Anything |
+| GenAI sandbox pods | Pods labeled `sandbox.savant.io/manager: "true"`, on port 8080. The chart sets the label on GenAI | Only the egress proxy on port 3128. No proxy is installed, so nothing |
+| Warm-pool placeholder pods | Nothing | Anything |
+
+Pods in other namespaces cannot connect to any pod in the release namespace. Egress is restricted for sandbox pods only, because they run model-written code: a sandbox cannot reach the internet, your network, the node metadata endpoint, cluster DNS or any other pod. The other workloads keep unrestricted egress, which connectors and the Savant control plane need.
+
+**Your cluster must enforce NetworkPolicy.** The policies are plain `networking.k8s.io/v1` objects, and a network plugin that does not enforce them ignores them without an error. On Amazon EKS with the VPC CNI, enforcement is off by default: set `enableNetworkPolicy: "true"` in the VPC CNI add-on configuration. Calico and Cilium enforce policies as installed. To check, start a pod labeled as a sandbox and try the Spark master; the connection must fail:
+
+```bash
+kubectl run netpol-check --namespace savant --rm -i --restart=Never \
+  --labels savant.io/component=sandbox \
+  --image us-docker.pkg.dev/savant-prod/gcr.io/bitnami-spark:v3.5.6_2.13 \
+  --command -- bash -c 'timeout 5 bash -c "</dev/tcp/spark-master-svc/7077" && echo "OPEN: policies are not enforced" || echo "blocked"'
+```
+
+**Egress proxy.** No proxy is installed. The label `app.kubernetes.io/component: egress-proxy` and port 3128 are reserved: a pod in the release namespace that carries the label accepts sandbox traffic on that port, so an HTTP proxy with a hostname allowlist can be added later without changing the policies. Sandboxes cannot use cluster DNS, so they must be given the proxy by IP address; the proxy resolves hostnames for them.
+
+**Your own tooling.** NetworkPolicies add up, so you can admit other clients with policies of your own. For example, to let a Prometheus in the `monitoring` namespace scrape the workloads:
+
+```yaml
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: allow-prometheus
+  namespace: savant
+spec:
+  podSelector: {}
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: monitoring
+```
+
+Set `networkPolicy.enabled=false` to install no NetworkPolicies at all.
 
 ### Agent scratch storage
 
@@ -228,6 +273,16 @@ Before 1.1.0 every workload ran as `savant-agent`. From 1.1.0 the analytic-engin
 3. Re-run `scripts/preflight/validate-savant-dataplane-aws.sh`; it fails if the trust policy does not admit the new subjects.
 
 The upgrade restarts the agent, analytic-engine, GenAI and the Spark masters and workers. No values change is needed.
+
+#### Upgrading to 1.1.1
+
+1.1.1 adds [network policies](#network-policies) and removes the NetworkPolicies the Spark and ZooKeeper subcharts used to install, which admitted any client.
+
+- If your cluster enforces NetworkPolicy, pods in other namespaces lose access to the release namespace. Add a policy of your own for anything that needs it, such as a Prometheus that scrapes the workloads.
+- If it does not, nothing changes until you turn enforcement on. Upgrade the chart first, then turn enforcement on.
+- GenAI no longer holds `pods/proxy` on sandbox pods.
+
+No values change is needed. The upgrade restarts GenAI, which gains a pod label.
 
 The `savantConfig` values contract may evolve between `0.x.y` minor versions. Review the chart's release notes before upgrading across a minor bump.
 
