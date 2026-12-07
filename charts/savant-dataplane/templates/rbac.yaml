@@ -63,12 +63,15 @@ roleRef:
   kind: Role
   name: savant-agent
 ---
-# Maintenance Jobs the agent launches run as `operations`, which holds the
-# built-in `admin` ClusterRole, bound to this namespace only.
+# Maintenance Jobs the agent launches run as `operations`. These are one-off
+# repairs, so the account may change, restart and remove any workload in this
+# namespace and the storage, config and Services that go with it. It reads
+# through the built-in `view` ClusterRole and holds no access to Secrets, exec,
+# RBAC objects, ServiceAccounts or NetworkPolicies.
 apiVersion: rbac.authorization.k8s.io/v1
 kind: RoleBinding
 metadata:
-  name: operations-admin
+  name: operations-view
   namespace: {{ .Release.Namespace }}
   labels:
     {{- include "savant-dataplane.labels" . | nindent 4 }}
@@ -79,7 +82,50 @@ subjects:
 roleRef:
   apiGroup: rbac.authorization.k8s.io
   kind: ClusterRole
-  name: admin
+  name: view
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: operations
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "savant-dataplane.labels" . | nindent 4 }}
+rules:
+  - apiGroups: [""]
+    resources: ["pods", "configmaps", "persistentvolumeclaims", "services"]
+    verbs: ["create", "delete", "deletecollection", "patch", "update"]
+  - apiGroups: [""]
+    resources: ["pods/eviction"]
+    verbs: ["create"]
+  - apiGroups: ["apps"]
+    resources: ["deployments", "statefulsets", "replicasets"]
+    verbs: ["create", "delete", "deletecollection", "patch", "update"]
+  - apiGroups: ["apps"]
+    resources: ["deployments/scale", "statefulsets/scale", "replicasets/scale"]
+    verbs: ["patch", "update"]
+  - apiGroups: ["batch"]
+    resources: ["jobs", "cronjobs"]
+    verbs: ["create", "delete", "deletecollection", "patch", "update"]
+  - apiGroups: ["sparkoperator.k8s.io"]
+    resources: ["sparkapplications"]
+    verbs: ["get", "list", "watch", "create", "delete", "deletecollection", "patch", "update"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: operations
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "savant-dataplane.labels" . | nindent 4 }}
+subjects:
+  - kind: ServiceAccount
+    name: operations
+    namespace: {{ .Release.Namespace }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: operations
 {{- if .Values.analyticEngine.enabled }}
 ---
 # The analytic-engine submits SparkApplications and follows their status.

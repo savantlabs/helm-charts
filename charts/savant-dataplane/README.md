@@ -147,7 +147,7 @@ Each workload runs under its own ServiceAccount, with only the access it uses:
 | `savant-runtime` | analytic-engine, its job pods, SparkApplication driver and executor pods | SparkApplications; pods, ConfigMaps, Services and volume claims for Spark executors; pod logs | yes | yes |
 | `savant-genai` | genai (when `genai.enabled`) | Sandbox pods and their volume claims, including exec into them; read its own workload | yes | yes |
 | `savant-spark` | Spark master and workers | None, no token mounted | yes | no |
-| `operations` | Maintenance Jobs launched by the agent | Built-in `admin` role | no | no |
+| `operations` | Maintenance Jobs launched by the agent | Read everything except Secrets and RBAC objects (built-in `view` role); change and remove workloads, Jobs, SparkApplications, ConfigMaps, Services and volume claims | no | no |
 | `sandbox` | GenAI sandbox pods | None, no token mounted | no | no |
 | `tei` | Embeddings server | None, no token mounted | no | no |
 | `warm-pool` | Warm-pool placeholder pods | None, no token mounted | no | no |
@@ -281,7 +281,8 @@ The upgrade restarts the agent, analytic-engine, GenAI and the Spark masters and
 - If your cluster enforces NetworkPolicy, pods in other namespaces lose access to the release namespace. Add a policy of your own for anything that needs it, such as a Prometheus that scrapes the workloads.
 - If it does not, nothing changes until you turn enforcement on. Upgrade the chart first, then turn enforcement on.
 - GenAI no longer holds `pods/proxy` on sandbox pods.
-- The agent no longer holds the built-in `admin` role. It reads through the built-in `view` role and may create and delete pods and Jobs, and restart and scale workloads. It cannot read Secrets, open exec sessions, or change Roles, RoleBindings or NetworkPolicies. Maintenance Jobs keep the `admin` role under the `operations` ServiceAccount.
+- The agent no longer holds the built-in `admin` role. It reads through the built-in `view` role and may create and delete pods and Jobs, and restart and scale workloads. It cannot read Secrets, open exec sessions, or change Roles, RoleBindings or NetworkPolicies.
+- The `operations` ServiceAccount, which maintenance Jobs run as, no longer holds the built-in `admin` role either. It reads through the `view` role and may change and remove workloads, Jobs, SparkApplications, ConfigMaps, Services and volume claims. It cannot read Secrets, open exec sessions, or change Roles, RoleBindings, ServiceAccounts or NetworkPolicies.
 
 No values change is needed. The upgrade restarts the agent, analytic-engine, GenAI and the embeddings server.
 
