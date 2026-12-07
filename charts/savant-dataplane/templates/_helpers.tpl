@@ -34,3 +34,33 @@ Args (dict): ctx, kind, name, replicas, force
 replicas: {{ .replicas }}
 {{- end -}}
 {{- end -}}
+
+{{/*
+IRSA annotation block for a ServiceAccount whose pods need the customer IAM
+role. Renders nothing unless cloudProvider is aws and a role ARN is set.
+*/}}
+{{- define "savant-dataplane.irsaAnnotations" -}}
+{{- if and (eq .Values.savantConfig.cloudProvider "aws") .Values.savantConfig.aws.roleArn -}}
+annotations:
+  eks.amazonaws.com/role-arn: {{ .Values.savantConfig.aws.roleArn | quote }}
+{{- end -}}
+{{- end -}}
+
+{{/*
+Label selector for the Savant workloads in the release namespace: every pod
+except the restricted ones (sandbox, tei, warm-pool placeholders and the egress
+proxy), which have their own NetworkPolicies. An exclusion is used because the
+pods the services create at run time carry no common label.
+*/}}
+{{- define "savant-dataplane.workloadSelector" -}}
+matchExpressions:
+  - key: savant.io/component
+    operator: NotIn
+    values: ["sandbox"]
+  - key: app.kubernetes.io/component
+    operator: NotIn
+    values: ["tei", "egress-proxy"]
+  - key: app
+    operator: NotIn
+    values: ["savant-warm-pool"]
+{{- end -}}

@@ -6,8 +6,8 @@ savantConfig:
   aws:
     # AWS region for SDK clients (sets AWS_REGION on Savant pods).
     region: ""
-    # IRSA role ARN. The role's trust policy must list the subject
-    # system:serviceaccount:<release-namespace>:savant-agent.
+    # IRSA role ARN. The role's trust policy must admit the subjects
+    # system:serviceaccount:<release-namespace>:savant-* (StringLike).
     roleArn: ""
     # S3 bucket used for agent staging/artifact storage.
     bucketName: ""
@@ -73,6 +73,11 @@ zookeeper:
     repository: savant-prod/gcr.io/bitnami-compat/zookeeper
     tag: 3.9.3-r2
   replicaCount: 3
+  # The chart's own NetworkPolicies (templates/networkpolicy.yaml) cover
+  # ZooKeeper. The subchart's policy admits any client, and NetworkPolicies
+  # add up, so it would reopen the client port.
+  networkPolicy:
+    enabled: false
   persistence:
     enabled: true
     size: 16Gi
@@ -152,13 +157,13 @@ spark:
     security:
       # Required because we pull Spark from a non-Bitnami registry.
       allowInsecureImages: true
-  # Reuse the chart's savant-agent ServiceAccount on master and worker pods so
-  # Spark executors inherit IRSA credentials (and WIF token mounts once the
-  # chart wires them for spark pods). Otherwise the Bitnami subchart creates
-  # its own unprivileged 'spark' SA and executors fail to authenticate to S3.
+  # Run master and worker pods under the chart's savant-spark ServiceAccount
+  # (templates/serviceaccount.yaml) so Spark executors get IRSA credentials.
+  # Otherwise the Bitnami subchart creates its own 'spark' SA without the IAM
+  # role annotation and executors fail to authenticate to S3.
   serviceAccount:
     create: false
-    name: savant-agent
+    name: savant-spark
   image:
     registry: us-docker.pkg.dev
     repository: savant-prod/gcr.io/bitnami-spark
@@ -175,6 +180,10 @@ spark:
     # HA master quorum. The vendored Bitnami chart adds support for this knob
     # (upstream hardcodes replicas: 1). See charts/spark/SAVANT_PATCHES.md.
     replicaCount: 3
+    # Covered by the chart's own NetworkPolicies (templates/networkpolicy.yaml);
+    # the subchart's policy admits any client.
+    networkPolicy:
+      enabled: false
     resources:
       requests:
         cpu: 1000m
@@ -245,6 +254,11 @@ spark:
     # statefulset-worker.yaml), so Helm does not fight the controller. Cluster
     # autoscaling still provides node capacity underneath.
     replicaCount: 4
+    # Covered by the chart's own NetworkPolicies (templates/networkpolicy.yaml).
+    # The subchart's policy also limits workers to two ports, which blocks the
+    # ports executors open for shuffle and block transfer.
+    networkPolicy:
+      enabled: false
     resources:
       requests:
         cpu: "15"
@@ -485,6 +499,13 @@ alloy:
     limits:
       cpu: 500m
       memory: 512Mi
+
+# NetworkPolicies for the release namespace: pods accept traffic only from the
+# Savant workloads that call them, and GenAI sandbox pods have no network
+# egress. They take effect only if the cluster's network plugin enforces
+# NetworkPolicy. See "Network policies" in the README.
+networkPolicy:
+  enabled: true
 
 # Warm pool — pre-provisions node capacity so elastic workloads start faster.
 # Currently this block only defines the PriorityClass; the pause-pod workload

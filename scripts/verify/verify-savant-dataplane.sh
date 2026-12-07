@@ -6,7 +6,7 @@
 # Run this AFTER `helm install` to confirm the dataplane is healthy end to
 # end: structural readiness of every workload, plus a live probe per service
 # (HTTP /health, ZooKeeper ruok, Spark master web UI), plus IRSA / WIF
-# wiring sanity checks.
+# wiring sanity checks and a check that the NetworkPolicies are installed.
 #
 # This script only calls kubectl get/describe/exec and decodes data the
 # cluster already exposes. It does not create, modify, or delete anything.
@@ -820,31 +820,52 @@ section "3. ServiceAccount + IRSA wiring"
 if [[ $HARD_CHAIN_OK -ne 1 ]]; then
   skip "IRSA wiring checks" "hard dependency chain not all-green"
 else
-  sa_json=$(k get sa savant-agent -o json) || sa_json=""
-  if [[ -z "$sa_json" ]]; then
-    fail "ServiceAccount savant-agent not found"
-  else
-    pass "ServiceAccount savant-agent exists"
-    role_arn=$(echo "$sa_json" \
+  # Each workload runs under its own ServiceAccount. The savant-* ones carry
+  # the IRSA role annotation; genai's exists only when genai is enabled.
+  irsa_service_accounts=(savant-agent savant-runtime savant-spark)
+  if k get deploy genai >/dev/null; then
+    irsa_service_accounts+=(savant-genai)
+  fi
+  for sa in "${irsa_service_accounts[@]}"; do
+    one_sa_json=$(k get sa "$sa" -o json) || one_sa_json=""
+    if [[ -z "$one_sa_json" ]]; then
+      fail "ServiceAccount $sa not found"
+      continue
+    fi
+    role_arn=$(echo "$one_sa_json" \
       | jq -r '.metadata.annotations["eks.amazonaws.com/role-arn"] // ""')
     if [[ -n "$role_arn" ]]; then
-      pass "savant-agent annotated with IRSA role: $role_arn"
+      pass "$sa annotated with IRSA role: $role_arn"
     else
-      fail "savant-agent missing eks.amazonaws.com/role-arn annotation" \
+      fail "$sa missing eks.amazonaws.com/role-arn annotation" \
            "the IRSA webhook will not inject AWS_ROLE_ARN into pods"
     fi
+  done
 
-    # Pod-side: AWS_ROLE_ARN and AWS_WEB_IDENTITY_TOKEN_FILE must be injected
-    # by the EKS pod-identity webhook. Their absence means the webhook didn't
-    # fire (e.g. the SA was annotated after pod start).
-    pod_env=$(k_exec "deploy/agent" env || true)
-    if echo "$pod_env" | grep -q '^AWS_ROLE_ARN=' \
-       && echo "$pod_env" | grep -q '^AWS_WEB_IDENTITY_TOKEN_FILE='; then
-      pass "agent pod has AWS_ROLE_ARN and AWS_WEB_IDENTITY_TOKEN_FILE injected"
+  # Workloads must run under their own ServiceAccount, not a shared one.
+  for pair in deploy/agent=savant-agent statefulset/analytic-engine=savant-runtime \
+              deploy/genai=savant-genai statefulset/spark-master=savant-spark \
+              statefulset/spark-worker=savant-spark; do
+    workload=${pair%%=*}
+    want_sa=${pair##*=}
+    got_sa=$(k get "$workload" -o jsonpath='{.spec.template.spec.serviceAccountName}') || continue
+    if [[ "$got_sa" == "$want_sa" ]]; then
+      pass "$workload runs as $want_sa"
     else
-      fail "agent pod missing AWS_ROLE_ARN / AWS_WEB_IDENTITY_TOKEN_FILE" \
-           "EKS IRSA webhook did not inject — restart the agent pod after annotating the SA"
+      fail "$workload runs as '$got_sa'" "expected $want_sa"
     fi
+  done
+
+  # Pod-side: AWS_ROLE_ARN and AWS_WEB_IDENTITY_TOKEN_FILE must be injected
+  # by the EKS pod-identity webhook. Their absence means the webhook didn't
+  # fire (e.g. the SA was annotated after pod start).
+  pod_env=$(k_exec "deploy/agent" env || true)
+  if echo "$pod_env" | grep -q '^AWS_ROLE_ARN=' \
+     && echo "$pod_env" | grep -q '^AWS_WEB_IDENTITY_TOKEN_FILE='; then
+    pass "agent pod has AWS_ROLE_ARN and AWS_WEB_IDENTITY_TOKEN_FILE injected"
+  else
+    fail "agent pod missing AWS_ROLE_ARN / AWS_WEB_IDENTITY_TOKEN_FILE" \
+         "EKS IRSA webhook did not inject — restart the agent pod after annotating the SA"
   fi
 fi
 
@@ -981,6 +1002,58 @@ else
         fi
       fi
     fi
+  fi
+fi
+
+# ============================================================================
+# 6. Network policies
+# ============================================================================
+section "6. Network policies"
+
+if [[ "$(values_get '.networkPolicy.enabled' 'true')" != "true" ]]; then
+  skip "network policies" "networkPolicy.enabled=false in values"
+else
+  netpols=$(k get networkpolicy -o json | jq -r '.items[].metadata.name')
+  expected_netpols="savant-default-deny-ingress savant-workloads"
+  if [[ "$(values_get '.tei.enabled' 'true')" == "true" ]]; then
+    expected_netpols="$expected_netpols tei"
+  fi
+  if [[ "$(values_get '.genai.enabled' 'true')" == "true" ]]; then
+    expected_netpols="$expected_netpols sandbox egress-proxy"
+  fi
+  missing_netpols=""
+  for np in $expected_netpols; do
+    grep -qx "$np" <<<"$netpols" || missing_netpols="$missing_netpols $np"
+  done
+  if [[ -z "$missing_netpols" ]]; then
+    pass "NetworkPolicies present ($(wc -w <<<"$expected_netpols" | tr -d ' '))"
+  else
+    fail "NetworkPolicies missing:$missing_netpols" \
+      "chart 1.1.1 or later installs them"
+  fi
+
+  # The subchart policies admit any client, and policies add up.
+  open_netpols=""
+  for np in spark-master spark-worker zookeeper; do
+    grep -qx "$np" <<<"$netpols" && open_netpols="$open_netpols $np"
+  done
+  if [[ -n "$open_netpols" ]]; then
+    warn "subchart NetworkPolicies still installed:$open_netpols" \
+      "they admit any client; set <subchart>.networkPolicy.enabled=false"
+  fi
+
+  # Enforcement can only be read on EKS with the VPC CNI. Elsewhere, use the
+  # connection check in the chart README.
+  cni_agent_args=$(kubectl -n kube-system get daemonset aws-node -o json 2>/dev/null \
+    | jq -r '.spec.template.spec.containers[]? | select(.name=="aws-eks-nodeagent") | .args[]?' 2>/dev/null)
+  if grep -q -- '--enable-network-policy=true' <<<"$cni_agent_args"; then
+    pass "VPC CNI enforces NetworkPolicy"
+  elif grep -q -- '--enable-network-policy=false' <<<"$cni_agent_args"; then
+    warn "VPC CNI does not enforce NetworkPolicy" \
+      "the policies have no effect; set enableNetworkPolicy in the VPC CNI add-on"
+  else
+    skip "NetworkPolicy enforcement" \
+      "cannot be read from this cluster; run the check in the chart README"
   fi
 fi
 
