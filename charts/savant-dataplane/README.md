@@ -143,7 +143,7 @@ Each workload runs under its own ServiceAccount, with only the access it uses:
 
 | ServiceAccount | Used by | Kubernetes access (release namespace only) | IAM role | Savant control plane |
 |---|---|---|---|---|
-| `savant-agent` | agent | Built-in `admin` role, plus SparkApplications | yes | yes |
+| `savant-agent` | agent | Read everything except Secrets and RBAC objects (built-in `view` role); create and delete pods and Jobs; restart and scale workloads | yes | yes |
 | `savant-runtime` | analytic-engine, its job pods, SparkApplication driver and executor pods | SparkApplications; pods, ConfigMaps, Services and volume claims for Spark executors; pod logs | yes | yes |
 | `savant-genai` | genai (when `genai.enabled`) | Sandbox pods and their volume claims, including exec into them; read its own workload | yes | yes |
 | `savant-spark` | Spark master and workers | None, no token mounted | yes | no |
@@ -281,6 +281,7 @@ The upgrade restarts the agent, analytic-engine, GenAI and the Spark masters and
 - If your cluster enforces NetworkPolicy, pods in other namespaces lose access to the release namespace. Add a policy of your own for anything that needs it, such as a Prometheus that scrapes the workloads.
 - If it does not, nothing changes until you turn enforcement on. Upgrade the chart first, then turn enforcement on.
 - GenAI no longer holds `pods/proxy` on sandbox pods.
+- The agent no longer holds the built-in `admin` role. It reads through the built-in `view` role and may create and delete pods and Jobs, and restart and scale workloads. It cannot read Secrets, open exec sessions, or change Roles, RoleBindings or NetworkPolicies. Maintenance Jobs keep the `admin` role under the `operations` ServiceAccount.
 
 No values change is needed. The upgrade restarts GenAI, which gains a pod label.
 

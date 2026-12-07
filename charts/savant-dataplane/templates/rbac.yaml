@@ -1,13 +1,15 @@
-# The agent inspects and repairs workloads in its own namespace, and so do the
-# maintenance Jobs it launches (ServiceAccount `operations`). Both hold the
-# built-in `admin` ClusterRole, bound to this namespace only.
+# The agent inspects and repairs workloads in its own namespace. It reads
+# through the built-in `view` ClusterRole, which leaves out Secrets, Roles and
+# RoleBindings, and it writes through the Role below. It holds no access to
+# Secrets, exec, RBAC objects or NetworkPolicies.
 apiVersion: rbac.authorization.k8s.io/v1
 kind: RoleBinding
 metadata:
-  name: savant-agent-admin
+  name: savant-agent-view
   namespace: {{ .Release.Namespace }}
   labels:
     {{- include "savant-dataplane.labels" . | nindent 4 }}
+    app.kubernetes.io/component: agent
 subjects:
   - kind: ServiceAccount
     name: savant-agent
@@ -15,8 +17,54 @@ subjects:
 roleRef:
   apiGroup: rbac.authorization.k8s.io
   kind: ClusterRole
-  name: admin
+  name: view
 ---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: savant-agent
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "savant-dataplane.labels" . | nindent 4 }}
+    app.kubernetes.io/component: agent
+rules:
+  # Warm-pool placeholder pods, and the label that takes an analytic-engine
+  # pod out of rotation before it is scaled in.
+  - apiGroups: [""]
+    resources: ["pods"]
+    verbs: ["create", "delete", "patch", "update"]
+  # Rolling restarts.
+  - apiGroups: ["apps"]
+    resources: ["deployments", "statefulsets"]
+    verbs: ["patch", "update"]
+  # Scaling the analytic-engine and the Spark workers.
+  - apiGroups: ["apps"]
+    resources: ["statefulsets/scale"]
+    verbs: ["patch", "update"]
+  # Job runs and maintenance Jobs: launch, mark as reported, cancel.
+  - apiGroups: ["batch"]
+    resources: ["jobs"]
+    verbs: ["create", "delete", "patch", "update"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: savant-agent
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "savant-dataplane.labels" . | nindent 4 }}
+    app.kubernetes.io/component: agent
+subjects:
+  - kind: ServiceAccount
+    name: savant-agent
+    namespace: {{ .Release.Namespace }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: savant-agent
+---
+# Maintenance Jobs the agent launches run as `operations`, which holds the
+# built-in `admin` ClusterRole, bound to this namespace only.
 apiVersion: rbac.authorization.k8s.io/v1
 kind: RoleBinding
 metadata:
@@ -32,11 +80,9 @@ roleRef:
   apiGroup: rbac.authorization.k8s.io
   kind: ClusterRole
   name: admin
+{{- if .Values.analyticEngine.enabled }}
 ---
-# Spark Operator CRDs are not covered by the built-in `admin` ClusterRole
-# (custom resources must be granted explicitly), so submitting and managing
-# SparkApplication CRs needs its own Role. The analytic-engine submits them;
-# the agent manages them for one-off job runs.
+# The analytic-engine submits SparkApplications and follows their status.
 apiVersion: rbac.authorization.k8s.io/v1
 kind: Role
 metadata:
@@ -61,18 +107,12 @@ metadata:
     {{- include "savant-dataplane.labels" . | nindent 4 }}
 subjects:
   - kind: ServiceAccount
-    name: savant-agent
-    namespace: {{ .Release.Namespace }}
-  {{- if .Values.analyticEngine.enabled }}
-  - kind: ServiceAccount
     name: savant-runtime
     namespace: {{ .Release.Namespace }}
-  {{- end }}
 roleRef:
   apiGroup: rbac.authorization.k8s.io
   kind: Role
   name: spark-operator-role
-{{- if .Values.analyticEngine.enabled }}
 ---
 # What a Spark driver needs to run on Kubernetes: it creates and removes its
 # executor pods and the Services, ConfigMaps and volume claims that go with
