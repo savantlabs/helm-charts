@@ -610,6 +610,120 @@ else
 fi
 
 # ============================================================================
+# Amazon Bedrock: Claude models
+# ============================================================================
+# The dataplane's AI features call Anthropic Claude models on Bedrock under the
+# dataplane role. Claude models are reached through cross-Region inference
+# profiles, so a working setup needs three things: the profiles exist in this
+# region, the role may invoke a profile and the models behind it, and the
+# account has enabled the models. This section checks all three with List/Get
+# calls only — it never invokes a model.
+section "Amazon Bedrock (Claude models): $REGION"
+
+if ! bedrock_profiles_json=$(aws_q bedrock list-inference-profiles --region "$REGION" --type-equals SYSTEM_DEFINED); then
+  warn "cannot list Bedrock inference profiles in $REGION" \
+       "your identity needs bedrock:ListInferenceProfiles; Bedrock checks skipped"
+else
+  # One line per Claude profile: <profile id> TAB <profile arn> TAB <model arns, space-separated>
+  claude_profiles=$(echo "$bedrock_profiles_json" | jq -r '
+    .inferenceProfileSummaries[]?
+    | select(.inferenceProfileId | test("\\.anthropic\\.claude"))
+    | [.inferenceProfileId, .inferenceProfileArn, ([.models[]?.modelArn] | join(" "))]
+    | @tsv')
+  profile_count=$(grep -c . <<< "$claude_profiles" || true)
+
+  if [[ "$profile_count" -eq 0 ]]; then
+    fail "no Anthropic Claude inference profiles in $REGION" \
+         "Claude on Bedrock is not offered in this region; talk to your Savant contact"
+  else
+    pass "$profile_count Anthropic Claude inference profiles available in $REGION"
+
+    # ----- role grants ------------------------------------------------------
+    if [[ -n "${role_stmts:-}" ]]; then
+      # Unconditional Allow (action, resource) pairs that could cover Bedrock,
+      # extracted once so the per-profile matching below is pure bash.
+      bedrock_pairs=$(echo "$role_stmts" | jq -r '
+        select(.hasCondition | not) | . as $s
+        | $s.actions[] | select(test("^(\\*|bedrock:)"; "i")) as $a
+        | $s.resources[] | "\($a)\t\(.)"')
+      bedrock_cond_allows=$(echo "$role_stmts" | jq -s '
+        [.[] | select(.hasCondition and any(.actions[]; test("^(\\*|bedrock:)"; "i")))] | length')
+
+      bedrock_granted() {
+        local want_a=$1 want_r=$2 a r
+        while IFS=$'\t' read -r a r; do
+          [[ -z "$a" ]] && continue
+          # shellcheck disable=SC2053  # unquoted on purpose: IAM wildcard patterns
+          [[ "$want_a" == $a && "$want_r" == $r ]] && return 0
+        done <<< "$bedrock_pairs"
+        return 1
+      }
+
+      # A profile is usable when both invoke actions are granted on the profile
+      # and on every foundation model it routes to.
+      covered=0
+      while IFS=$'\t' read -r _pid parn marns; do
+        [[ -z "$parn" ]] && continue
+        ok=1
+        for act in bedrock:InvokeModel bedrock:InvokeModelWithResponseStream; do
+          for res in "$parn" $marns; do
+            bedrock_granted "$act" "$res" || { ok=0; break 2; }
+          done
+        done
+        [[ $ok -eq 1 ]] && covered=$((covered+1))
+      done <<< "$claude_profiles"
+
+      if [[ $covered -eq "$profile_count" ]]; then
+        pass "role may invoke every Claude inference profile and the models behind it"
+      elif [[ $covered -gt 0 ]]; then
+        warn "role may invoke $covered of $profile_count Claude inference profiles" \
+             "confirm the grant covers every model on the list Savant sent you"
+      elif [[ "$bedrock_cond_allows" -gt 0 ]]; then
+        warn "cannot confirm the role may invoke Claude models" \
+             "its Bedrock grants carry conditions this check does not evaluate; verify with 'aws iam simulate-principal-policy'"
+      else
+        fail "role does not grant bedrock:InvokeModel and bedrock:InvokeModelWithResponseStream on Claude models" \
+             "attach the Bedrock permissions policy from the setup guide"
+      fi
+    else
+      warn "cannot verify Bedrock permissions — dataplane role not found"
+    fi
+
+    # ----- model enablement -------------------------------------------------
+    # A model is enabled once the account holds its AWS Marketplace agreement,
+    # which Bedrock sets up on the first invocation by an identity allowed to
+    # subscribe. Advisory only: this script does not know which Claude versions
+    # your chart release uses, so it reports what is enabled and never fails.
+    claude_models=$(echo "$bedrock_profiles_json" | jq -r '
+      [.inferenceProfileSummaries[]?
+       | select(.inferenceProfileId | test("\\.anthropic\\.claude"))
+       | .models[]?.modelArn | sub("^.*foundation-model/"; "")]
+      | unique | .[]')
+    enabled_models=()
+    availability_ok=1
+    while IFS= read -r mid; do
+      [[ -z "$mid" ]] && continue
+      if ! avail=$(aws_q bedrock get-foundation-model-availability --region "$REGION" --model-id "$mid"); then
+        availability_ok=0
+        break
+      fi
+      [[ $(echo "$avail" | jq -r '.agreementAvailability.status // empty') == "AVAILABLE" ]] \
+        && enabled_models+=("$mid")
+    done <<< "$claude_models"
+
+    if [[ $availability_ok -eq 0 ]]; then
+      warn "cannot check which Claude models are enabled" \
+           "needs bedrock:GetFoundationModelAvailability and aws CLI 2.27.42 or later"
+    elif [[ ${#enabled_models[@]} -eq 0 ]]; then
+      warn "no Claude model is enabled in this account yet" \
+           "have an administrator send one prompt to each model on Savant's list from the Bedrock console playground"
+    else
+      pass "Claude models enabled: ${enabled_models[*]}"
+    fi
+  fi
+fi
+
+# ============================================================================
 # IAM: EKS service-linked roles
 # ============================================================================
 section "IAM service-linked roles"
@@ -831,6 +945,8 @@ Not verified by this script — requires cluster access or runtime probe:
   - PodDisruptionBudgets configured (required if using SPOT)
   - aws-node-termination-handler running (required if self-managed + SPOT)
   - Pods can actually complete sts:AssumeRoleWithWebIdentity (IRSA round-trip)
+  - Pods can actually invoke Claude on Bedrock (quotas, service control policies,
+    and the specific model versions your chart release uses)
   - Network reachability from pods to Savant SaaS
 
 Refer to the Savant AWS self-managed setup guide for the authoritative list of requirements.
