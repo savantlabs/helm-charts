@@ -164,10 +164,13 @@ spark:
   serviceAccount:
     create: false
     name: savant-spark
+  # Apache Spark 4.3.0, Savant's build for the Bitnami chart. Pinned by digest;
+  # the chart pulls the digest and the tag is informational.
   image:
     registry: us-docker.pkg.dev
-    repository: savant-prod/gcr.io/bitnami-spark
-    tag: v3.5.6_2.13
+    repository: savant-prod/gcr.io/bitnami-compat/spark
+    tag: 4.3.0-r1
+    digest: sha256:53f61af6f1633dd97ba4f5a3cd6a1ce9ad656320844e082544e765e87b3c42bd
     pullPolicy: IfNotPresent
   # Enable the Spark Prometheus metrics endpoint (served in-process via
   # SPARK_METRICS_ENABLED) on master and worker pods. The subchart stamps its
@@ -235,11 +238,13 @@ spark:
     extraEnvVars:
       - name: SPARK_RECOVERY_MODE
         value: "ZOOKEEPER"
+      # The recovery directory carries the Spark version: masters cannot read
+      # state written by another version, so each version starts from its own.
       - name: SPARK_DAEMON_JAVA_OPTS
         value: >-
           -Dspark.deploy.recoveryMode=ZOOKEEPER
           -Dspark.deploy.zookeeper.url=zookeeper.{{ .Release.Namespace }}:2181
-          -Dspark.deploy.zookeeper.dir=/spark-ha/{{ .Release.Namespace }}/savant
+          -Dspark.deploy.zookeeper.dir=/spark-ha/{{ .Release.Namespace }}/savant-4.3
       - name: SPARK_WORKER_TIMEOUT
         value: "60"
       - name: SPARK_DEAD_WORKER_PERSISTENCE
