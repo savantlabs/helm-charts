@@ -188,7 +188,7 @@ Pods in other namespaces cannot connect to any pod in the release namespace. Egr
 ```bash
 kubectl run netpol-check --namespace savant --rm -i --restart=Never \
   --labels savant.io/component=sandbox \
-  --image us-docker.pkg.dev/savant-prod/gcr.io/bitnami-spark:v3.5.6_2.13 \
+  --image us-docker.pkg.dev/savant-prod/gcr.io/bitnami-compat/spark:4.3.0-r1 \
   --command -- bash -c 'timeout 5 bash -c "</dev/tcp/spark-master-svc/7077" && echo "OPEN: policies are not enforced" || echo "blocked"'
 ```
 
@@ -285,6 +285,15 @@ The upgrade restarts the agent, analytic-engine, GenAI and the Spark masters and
 - The `operations` ServiceAccount, which maintenance Jobs run as, no longer holds the built-in `admin` role either. It reads through the `view` role and may change and remove workloads, Jobs, SparkApplications, ConfigMaps, Services and volume claims. It cannot read Secrets, open exec sessions, or change Roles, RoleBindings, ServiceAccounts or NetworkPolicies.
 
 No values change is needed. The upgrade restarts the agent, analytic-engine, GenAI and the embeddings server.
+
+#### Upgrading to 1.2.0
+
+1.2.0 moves the Spark cluster from Apache Spark 3.5.6 to 4.3.0. The analytic-engine release that runs on Spark 4.3.0 needs this chart version, and this chart version needs that release, so upgrade at the time your Savant account team gives you.
+
+- The upgrade restarts every Savant workload, the Spark masters and workers included. Analyses that are running can fail and can be run again once the pods are ready, so upgrade when none are running.
+- The Spark image comes from a new repository, `us-docker.pkg.dev/savant-prod/gcr.io/bitnami-compat/spark`. If you mirror images or allow them by name, add it. If your values override `spark.image`, remove the override or point it at the new image.
+
+No other values change is needed.
 
 The `savantConfig` values contract may evolve between `0.x.y` minor versions. Review the chart's release notes before upgrading across a minor bump.
 
