@@ -91,6 +91,11 @@ data:
       endpoint {
         url = {{ .Values.savantConfig.telemetry.remoteWrite.endpoint | quote }}
 
+        // Identifies this cluster to the receiver. The file is a projected
+        // ServiceAccount token (see alloy.controller.volumes in values.yaml)
+        // that the kubelet renews; it is read again on every request.
+        bearer_token_file = "/var/run/secrets/savant-metrics/token"
+
         headers = {
           "X-Scope-OrgID" = {{ .Values.savantConfig.agentId | quote }},
         }
