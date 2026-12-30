@@ -62,3 +62,10 @@ savantConfig:
     bucketName: ci-fake-bucket
   controlPlane:
     existingCredentialConfigMap: ci-fake
+  telemetry:
+    # The metrics forwarder stays in the install test, so its pod, config and
+    # token mount are exercised, but it must not send samples from a CI run to
+    # the hosted receiver. Nothing listens on this address; the forwarder
+    # starts, fails to push and retries.
+    remoteWrite:
+      endpoint: http://127.0.0.1:9/api/v1/push
