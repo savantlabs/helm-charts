@@ -231,7 +231,7 @@ All top-level keys below are passed directly to the upstream subchart. Do not ch
 - `zookeeper.*` — [Bitnami ZooKeeper](https://artifacthub.io/packages/helm/bitnami/zookeeper)
 - `spark.*` — Bitnami Spark (vendored fork under `charts/spark/`; see `charts/spark/SAVANT_PATCHES.md`)
 - `spark-operator.*` — Kubeflow Spark Operator (vendored fork under `charts/spark-operator/`; see `charts/spark-operator/SAVANT_PATCHES.md`). By default the operator watches only the release namespace and gets a namespaced `Role` / `RoleBinding`. Set `spark-operator.spark.jobNamespaces` to `[""]` to watch all namespaces instead, which needs cluster-wide RBAC.
-- `alloy.*` — [Grafana Alloy](https://artifacthub.io/packages/helm/grafana/alloy). Only deployed when `savantConfig.telemetry.remoteWrite.enabled=true`. The chart renders its config (ConfigMap `savant-metrics-forwarder-config`) and a namespace-scoped `Role` / `RoleBinding` itself, so the subchart's own ConfigMap and ClusterRole are disabled in the values.
+- `alloy.*` — [Grafana Alloy](https://artifacthub.io/packages/helm/grafana/alloy). Only deployed when `savantConfig.telemetry.remoteWrite.enabled=true`. The chart renders its config (ConfigMap `savant-metrics-forwarder-config`) and a namespace-scoped `Role` / `RoleBinding` itself, so the subchart's own ConfigMap and ClusterRole are disabled in the values. The values also mount a projected ServiceAccount token (audience `savant-metrics`) that the forwarder presents to the receiver.
 
 #### Prometheus scrape annotations
 
@@ -294,6 +294,14 @@ No values change is needed. The upgrade restarts the agent, analytic-engine, Gen
 - The Spark image comes from a new repository, `us-docker.pkg.dev/savant-prod/gcr.io/bitnami-compat/spark`. If you mirror images or allow them by name, add it. If your values override `spark.image`, remove the override or point it at the new image.
 
 No other values change is needed.
+
+#### Upgrading to 1.2.1
+
+From 1.2.1 the metrics forwarder sends a short-lived ServiceAccount token with every request to Savant's receiver, which uses it to confirm which cluster the samples come from. Kubernetes issues and renews the token. Its audience is `savant-metrics`, so neither the Kubernetes API nor your cloud provider accepts it.
+
+The receiver checks the token against your cluster's ServiceAccount issuer, the same public endpoint the dataplane already uses to authenticate to the Savant control plane.
+
+No values change is needed. The upgrade restarts the metrics forwarder, the agent, analytic-engine, GenAI and the embeddings server.
 
 The `savantConfig` values contract may evolve between `0.x.y` minor versions. Review the chart's release notes before upgrading across a minor bump.
 

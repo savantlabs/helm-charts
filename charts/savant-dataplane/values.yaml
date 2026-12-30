@@ -487,11 +487,32 @@ alloy:
       key: config.alloy
     clustering:
       enabled: false
+    # The token the forwarder presents to Savant's receiver; see
+    # controller.volumes below.
+    mounts:
+      extra:
+        - name: savant-metrics-token
+          mountPath: /var/run/secrets/savant-metrics
+          readOnly: true
   controller:
     type: deployment
     replicas: 1
     nodeSelector:
       pool.savant.io/type: service
+    # A short-lived ServiceAccount token that the forwarder sends with every
+    # remote_write request, so the receiver can confirm which cluster the
+    # samples come from. Kubernetes issues and renews it. Its audience is
+    # `savant-metrics`, so neither the Kubernetes API nor a cloud provider
+    # accepts it.
+    volumes:
+      extra:
+        - name: savant-metrics-token
+          projected:
+            sources:
+              - serviceAccountToken:
+                  path: token
+                  expirationSeconds: 3600
+                  audience: savant-metrics
   serviceAccount:
     create: true
     name: savant-metrics-forwarder
