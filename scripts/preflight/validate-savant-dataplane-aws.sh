@@ -685,6 +685,23 @@ else
         fail "role does not grant bedrock:InvokeModel and bedrock:InvokeModelWithResponseStream on Claude models" \
              "attach the Bedrock permissions policy from the setup guide"
       fi
+
+      # Model discovery: the dataplane lists the models this account can use and
+      # picks among them. Advisory, because these grants are not needed to invoke
+      # a model.
+      missing_discovery=()
+      for act in bedrock:ListFoundationModels bedrock:ListInferenceProfiles bedrock:GetFoundationModelAvailability; do
+        bedrock_granted "$act" "*" || missing_discovery+=("$act")
+      done
+      if [[ ${#missing_discovery[@]} -eq 0 ]]; then
+        pass "role may discover which Bedrock models are available"
+      elif [[ "$bedrock_cond_allows" -gt 0 ]]; then
+        warn "cannot confirm the role may discover Bedrock models: ${missing_discovery[*]}" \
+             "its Bedrock grants carry conditions this check does not evaluate; verify with 'aws iam simulate-principal-policy'"
+      else
+        warn "role does not grant ${missing_discovery[*]} on *" \
+             "add the DiscoverModels statement of the Bedrock permissions policy in the setup guide"
+      fi
     else
       warn "cannot verify Bedrock permissions — dataplane role not found"
     fi
